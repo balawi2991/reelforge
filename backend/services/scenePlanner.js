@@ -74,35 +74,40 @@ export function planScenes(script, targetLengthSec) {
 export function createImageIntervals(scenes) {
   const MIN_INTERVAL = 7;
   const MAX_INTERVAL = 10;
+  const AVG_INTERVAL = 8.5; // average of 7-10
   
   // Calculate total video duration
   const totalDuration = scenes.reduce((sum, s) => sum + s.estDurationSec, 0);
   
-  // Calculate approximate number of intervals
-  const avgInterval = 8; // average of 7-10
-  const numIntervals = Math.ceil(totalDuration / avgInterval);
+  // Calculate optimal number of intervals
+  const numIntervals = Math.max(2, Math.round(totalDuration / AVG_INTERVAL));
+  const optimalDuration = totalDuration / numIntervals;
   
-  console.log(`📊 Total duration: ${totalDuration.toFixed(1)}s → ${numIntervals} image intervals`);
+  console.log(`📊 Total: ${totalDuration.toFixed(1)}s → ${numIntervals} intervals (${optimalDuration.toFixed(1)}s each)`);
   
-  // Create intervals with random durations (7-10s)
+  // Create intervals with optimized distribution
   const intervals = [];
   let currentTime = 0;
   
   for (let i = 0; i < numIntervals; i++) {
-    // Random duration between 7-10 seconds
-    let duration = MIN_INTERVAL + Math.random() * (MAX_INTERVAL - MIN_INTERVAL);
+    let duration;
     
     // Last interval: use remaining time
     if (i === numIntervals - 1) {
       duration = totalDuration - currentTime;
       
-      // If remaining time < 7s, extend previous interval instead
+      // If remaining time < MIN_INTERVAL, merge with previous
       if (duration < MIN_INTERVAL && intervals.length > 0) {
-        intervals[intervals.length - 1].endTime = totalDuration;
-        intervals[intervals.length - 1].duration = totalDuration - intervals[intervals.length - 1].startTime;
-        console.log(`  ⚠️ Extended last interval to ${intervals[intervals.length - 1].duration.toFixed(1)}s`);
+        const prevInterval = intervals[intervals.length - 1];
+        prevInterval.endTime = totalDuration;
+        prevInterval.duration = totalDuration - prevInterval.startTime;
+        console.log(`  ⚠️ Last interval too short (${duration.toFixed(1)}s), merged into previous (now ${prevInterval.duration.toFixed(1)}s)`);
         break;
       }
+    } else {
+      // Use optimal duration with small random variation (±0.5s)
+      const variation = (Math.random() - 0.5) * 1.0;
+      duration = Math.max(MIN_INTERVAL, Math.min(MAX_INTERVAL, optimalDuration + variation));
     }
     
     const interval = {
@@ -116,7 +121,7 @@ export function createImageIntervals(scenes) {
     intervals.push(interval);
     currentTime = interval.endTime;
     
-    console.log(`  Interval ${i + 1}: ${interval.startTime.toFixed(1)}s - ${interval.endTime.toFixed(1)}s (${interval.duration.toFixed(1)}s)`);
+    console.log(`  ${i + 1}. ${interval.startTime.toFixed(1)}s-${interval.endTime.toFixed(1)}s (${interval.duration.toFixed(1)}s)`);
   }
   
   // Assign scenes to intervals based on their timing
@@ -161,10 +166,26 @@ export function createImageIntervals(scenes) {
     sceneStartTime = sceneEndTime;
   }
   
-  // Log scene distribution
+  // Log scene distribution with details
+  console.log(`\n📊 Interval Distribution Summary:`);
   intervals.forEach((interval, i) => {
-    console.log(`  📸 Interval ${i + 1}: ${interval.scenes.length} scenes`);
+    const sceneIndices = interval.scenes.map((s, idx) => 
+      scenes.findIndex(scene => scene.text === s.text) + 1
+    ).join(', ');
+    const sceneTimings = interval.scenes.map(s => 
+      `${s.startTime.toFixed(1)}-${s.endTime.toFixed(1)}s`
+    ).join(', ');
+    console.log(`  📸 Interval ${i + 1} [${interval.startTime.toFixed(1)}-${interval.endTime.toFixed(1)}s]:`);
+    console.log(`     Duration: ${interval.duration.toFixed(1)}s | Scenes: ${interval.scenes.length} [#${sceneIndices}]`);
+    if (interval.scenes.length > 0) {
+      console.log(`     Timings: ${sceneTimings}`);
+    }
   });
+  
+  // Summary stats
+  const totalScenes = intervals.reduce((sum, i) => sum + i.scenes.length, 0);
+  const avgScenesPerInterval = (totalScenes / intervals.length).toFixed(1);
+  console.log(`\n  ✅ Total: ${intervals.length} intervals, ${totalScenes} scenes (avg ${avgScenesPerInterval} scenes/interval)\n`);
   
   return intervals;
 }

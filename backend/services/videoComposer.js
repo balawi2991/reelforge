@@ -90,23 +90,56 @@ export async function composeVideo(job, scenes, intervalAssets, srtPath, audioPa
   console.log(`📊 Scenes: ${scenes.length} | Assets: ${sceneAssets.length} | Audio: ${!!audioPath}`);
   
   try {
-    // Download all scene assets
+    // Download unique assets only (avoid duplicates)
+    const assetCache = new Map(); // URL → {filepath, asset}
     const downloadedAssets = [];
+    
+    // First pass: identify unique assets
+    const uniqueUrls = new Set();
+    sceneAssets.forEach(asset => {
+      if (asset && asset.url) {
+        uniqueUrls.add(asset.url);
+      }
+    });
+    
+    console.log(`📥 Downloading ${uniqueUrls.size} unique assets for ${scenes.length} scenes`);
+    
+    // Second pass: download and map to scenes
+    let downloadCount = 0;
+    let cacheHits = 0;
+    
     for (let i = 0; i < Math.min(scenes.length, sceneAssets.length); i++) {
       const asset = sceneAssets[i];
       if (asset && asset.url) {
         try {
-          console.log(`📥 Downloading asset ${i + 1}/${scenes.length}: ${asset.type}`);
-          const ext = asset.type === 'video' ? 'mp4' : 'jpg';
-          const filename = `scene_${job.id}_${i}.${ext}`;
-          const filepath = await downloadAsset(asset.url, filename);
-          downloadedAssets.push({
-            path: filepath,
-            type: asset.type,
-            duration: scenes[i].estDurationSec,
-            text: scenes[i].text,
-          });
-          console.log(`✅ Downloaded: ${filename}`);
+          // Check if already downloaded
+          if (assetCache.has(asset.url)) {
+            const cached = assetCache.get(asset.url);
+            downloadedAssets.push({
+              path: cached.filepath,
+              type: asset.type,
+              duration: scenes[i].estDurationSec,
+              text: scenes[i].text,
+            });
+            cacheHits++;
+            console.log(`♻️  Scene ${i + 1}/${scenes.length}: Using cached ${asset.type} (cache hit #${cacheHits})`);
+          } else {
+            // Download new asset
+            downloadCount++;
+            console.log(`📥 Scene ${i + 1}/${scenes.length}: Downloading ${asset.type} (${downloadCount}/${uniqueUrls.size})`);
+            const ext = asset.type === 'video' ? 'mp4' : 'jpg';
+            const filename = `scene_${job.id}_${i}.${ext}`;
+            const filepath = await downloadAsset(asset.url, filename);
+            
+            assetCache.set(asset.url, { filepath, asset });
+            downloadedAssets.push({
+              path: filepath,
+              type: asset.type,
+              duration: scenes[i].estDurationSec,
+              text: scenes[i].text,
+            });
+            console.log(`✅ Downloaded: ${filename}`);
+          }
         } catch (error) {
           console.error(`❌ Failed to download asset ${i}:`, error.message);
           downloadedAssets.push(null);
@@ -425,15 +458,16 @@ function generateDevinWithTimestamps(words, styleConfig, assHeader) {
 }
 
 // Generate Progressive Karaoke style captions - ONE dialogue with \k tags!
-// IMPROVED: Precise timing with wait times for perfect sync
+// IMPROVED: Fewer words, bigger font, precise timing
 function generateProgressiveKaraoke(words, styleConfig, assHeader) {
   let ass = assHeader;
   
-  const wordsPerLine = 6; // Max 6 words per line
-  const maxLines = 2; // Max 2 lines
-  const wordsPerGroup = wordsPerLine * maxLines; // 12 words total
+  // OPTIMIZED: Fewer words for better readability
+  const wordsPerLine = 3; // Reduced from 6 to 3
+  const maxLines = 1; // Single line for clarity (TikTok style)
+  const wordsPerGroup = wordsPerLine * maxLines; // 3 words total
   
-  // Group words into chunks (max 12 words = 2 lines × 6 words)
+  // Group words into chunks (max 3 words = 1 line × 3 words)
   for (let i = 0; i < words.length; i += wordsPerGroup) {
     const group = words.slice(i, Math.min(i + wordsPerGroup, words.length));
     
@@ -443,37 +477,48 @@ function generateProgressiveKaraoke(words, styleConfig, assHeader) {
     const groupStart = group[0].start;
     const groupEnd = group[group.length - 1].end;
     
-    // Build karaoke text with precise timing
+    // Build karaoke text with COMBO timing optimization
     let karaokeText = '';
     let currentTime = 0; // Track cumulative time in centiseconds
+    
+    // COMBO SETTINGS
+    const PRE_HIGHLIGHT_OFFSET = 3; // 30ms before speech (in centiseconds)
+    const DURATION_EXTENSION = 5;   // 50ms after speech (in centiseconds)
+    const FADE_IN_DURATION = 15;    // 15ms smooth fade-in
     
     for (let w = 0; w < group.length; w++) {
       const wordObj = group[w];
       const wordText = wordObj.word;
       
       // Calculate exact timing in centiseconds (1/100 second)
-      const wordStartCs = Math.floor((wordObj.start - groupStart) * 100);
-      const wordEndCs = Math.floor((wordObj.end - groupStart) * 100);
-      const wordDurationCs = Math.max(10, wordEndCs - wordStartCs); // Minimum 10cs (0.1s)
+      const originalStartCs = Math.floor((wordObj.start - groupStart) * 100);
+      const originalEndCs = Math.floor((wordObj.end - groupStart) * 100);
       
-      // Add line break after 6 words
+      // COMBO FIX 1: Pre-highlight offset (start earlier)
+      const adjustedStartCs = Math.max(0, originalStartCs - PRE_HIGHLIGHT_OFFSET);
+      
+      // COMBO FIX 2: Extend duration (end later)
+      const adjustedEndCs = originalEndCs + DURATION_EXTENSION;
+      const wordDurationCs = Math.max(10, adjustedEndCs - adjustedStartCs);
+      
+      // Add line break after wordsPerLine words
       if (w === wordsPerLine && group.length > wordsPerLine) {
         karaokeText += '\\N'; // Line break in ASS
       }
       
       // Add wait time if there's a gap between words
-      const waitTime = wordStartCs - currentTime;
+      const waitTime = adjustedStartCs - currentTime;
       if (waitTime > 0) {
         // Invisible wait period (no text, just timing)
         karaokeText += `{\\k${waitTime}}`;
       }
       
-      // Add word with karaoke effect
-      // \k makes the word change from SecondaryColour (yellow) to PrimaryColour (white)
-      karaokeText += `{\\k${wordDurationCs}}${wordText} `;
+      // COMBO FIX 3: Smooth fade-in + karaoke effect
+      // \t creates smooth transition, \k handles karaoke timing
+      karaokeText += `{\\t(0,${FADE_IN_DURATION},\\alpha&H00&)\\k${wordDurationCs}}${wordText} `;
       
       // Update current time to end of this word
-      currentTime = wordEndCs;
+      currentTime = adjustedEndCs;
     }
     
     // ONE dialogue line for the entire group!
@@ -489,15 +534,17 @@ function srtToAss(srtContent, style = 'tiktok', wordTimestamps = null) {
   const styles = {
     tiktok: {
       fontname: 'Arial Black',
-      fontsize: 36,
+      fontsize: 78,               // Increased from 36 to 78 (+117% bigger!)
       bold: -1,
       italic: 0,
-      primaryColour: '&HFFFFFF',
-      highlightColour: '&H00D7FF',
-      outlineColour: '&H000000',
-      outline: 4,
-      alignment: 2,
-      marginV: 100
+      primaryColour: '&HFFFFFF',      // White
+      highlightColour: '&H00D7FF',    // Cyan highlight
+      outlineColour: '&H000000',      // Black outline
+      outline: 7,                 // Thicker outline (from 4 to 7)
+      shadow: 2,                  // Added shadow for depth
+      alignment: 2,               // Bottom center
+      marginV: 120,               // Slightly more margin (from 100)
+      spacing: 1                  // Letter spacing for readability
     },
     devin: {
       fontname: 'Arial Black',  // Bold sans (widely available)
@@ -529,18 +576,19 @@ function srtToAss(srtContent, style = 'tiktok', wordTimestamps = null) {
     },
     karaoke: {
       fontname: 'Arial Black',
-      fontsize: 72,
+      fontsize: 96,               // Increased from 72 to 96 (33% bigger!)
       bold: -1,
-      italic: -1,
+      italic: 0,                  // No italic for better readability
       primaryColour: '&HFFFFFF',      // White (after karaoke)
       secondaryColour: '&H00FFFF',    // Yellow (during karaoke) - BGR format
       highlightColour: '&H00FFFF',    // Yellow for reference
       outlineColour: '&H000000',      // Black outline
-      outline: 6,
-      alignment: 5,  // Center middle
+      outline: 8,                 // Thicker outline (from 6 to 8)
+      alignment: 5,               // Center middle
       marginV: 0,
-      marginL: 50,
-      marginR: 50
+      marginL: 60,                // Slightly more margin
+      marginR: 60,
+      spacing: 2                  // Letter spacing for better readability
     }
   };
 
